@@ -20,6 +20,7 @@ import config from "@/config"
 import { createLabeledImageContent } from "../utils"
 import { calculateCost } from "@/utils/index"
 import { modelDetailsMap } from "../mappers"
+import { GoogleWebGrounding } from "./googleWebGrounding"
 
 
 const { MAX_IMAGE_SIZE_BYTES } = config
@@ -551,8 +552,7 @@ export class VertexAiProvider extends BaseProvider {
   ): AsyncIterableIterator<ConverseResponse> {
     const modelParams = this.getModelParams(params)
     let aggregatedText = ""
-    const aggregatedSources: WebSearchSource[] = []
-    const aggregatedGroundingSupports: any[] = []
+    const grounding = new GoogleWebGrounding()
 
     try {
       const client = this.client as VertexAI
@@ -623,38 +623,7 @@ export class VertexAiProvider extends BaseProvider {
       for await (const chunk of result.stream) {
         let chunkText = ""
         const groundingMetadata = chunk.candidates?.[0]?.groundingMetadata
-        if (groundingMetadata?.groundingChunks) {
-          const chunkSources = groundingMetadata.groundingChunks
-            .filter((chunk: any) => chunk.web)
-            .map((chunk: any) => ({
-              uri: chunk.web.uri,
-              title: chunk.web.title,
-              searchQuery: groundingMetadata.webSearchQueries?.[0] || undefined,
-            }))
-
-          chunkSources.forEach((source: WebSearchSource) => {
-            if (
-              !aggregatedSources.some((existing) => existing.uri === source.uri)
-            ) {
-              aggregatedSources.push(source)
-            }
-          })
-        }
-
-        if (groundingMetadata?.groundingSupports) {
-          const chunkSupports = groundingMetadata.groundingSupports
-            .filter((support: any) => support.segment)
-            .map((support: any) => ({
-              segment: {
-                startIndex: support.segment.startIndex || 0,
-                endIndex: support.segment.endIndex || 0,
-                text: support.segment.text || "",
-              },
-              groundingChunkIndices: support.groundingChunkIndices || [],
-            }))
-
-          aggregatedGroundingSupports.push(...chunkSupports)
-        }
+        grounding.append(groundingMetadata)
 
         if (chunk.candidates?.[0]?.content?.parts) {
           const textParts = chunk.candidates[0].content.parts
@@ -664,13 +633,18 @@ export class VertexAiProvider extends BaseProvider {
         }
         let totalInputTokens = 0
         let totalOutputTokens = 0
-        const usageMetadata = chunk.usageMetadata
+        // A grounding-only chunk can repeat usage from the preceding text.
+        const usageMetadata = chunkText ? chunk.usageMetadata : undefined
         if (usageMetadata) {
           totalInputTokens = usageMetadata.promptTokenCount || 0
           totalOutputTokens = usageMetadata.candidatesTokenCount || 0
         }
 
-        if (chunkText) {
+        if (
+          chunkText ||
+          groundingMetadata?.groundingSupports?.length ||
+          groundingMetadata?.groundingChunks?.length
+        ) {
           const cost =
             (totalInputTokens > 0 || totalOutputTokens > 0) && modelParams.modelId
               ? calculateCost(
@@ -690,12 +664,10 @@ export class VertexAiProvider extends BaseProvider {
               totalInputTokens > 0 || totalOutputTokens > 0
                 ? { usage: { inputTokens: totalInputTokens, outputTokens: totalOutputTokens } }
                 : undefined,
-            sources:
-              aggregatedSources.length > 0 ? aggregatedSources : undefined,
-            groundingSupports:
-              aggregatedGroundingSupports.length > 0
-                ? aggregatedGroundingSupports
-                : undefined,
+            sources: grounding.sources.length ? grounding.sources : undefined,
+            groundingSupports: grounding.supports.length
+              ? grounding.supports
+              : undefined,
           }
         }
       }

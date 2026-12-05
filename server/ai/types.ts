@@ -440,10 +440,11 @@ export interface WebSearchSource {
 }
 
 export interface GroundingSupport {
-  segment: {
-    startIndex: number
-    endIndex: number
-    text: string
+  segment?: {
+    partIndex?: number
+    startIndex?: number
+    endIndex?: number
+    text?: string
   }
   groundingChunkIndices: number[]
 }

@@ -87,6 +87,7 @@
     "async-mutex": "^0.5.0",
     "autoevals": "^0.0.119",
     "canvas": "^3.1.0",
+    "citation-span-check": "^0.1.0",
     "cors": "^2.8.5",
     "drizzle-orm": "^0.44.5",
     "drizzle-zod": "^0.8.3",
