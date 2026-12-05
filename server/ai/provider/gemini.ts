@@ -10,9 +10,8 @@ import {
   type ModelParams,
   type ConverseResponse,
   AIProviders,
-  type WebSearchSource,
-  type GroundingSupport,
 } from "../types"
+import { GoogleWebGrounding } from "./googleWebGrounding"
 import { getLogger } from "@/logger"
 import { Subsystem } from "@/types"
 import path from "path"
@@ -208,30 +207,14 @@ export class GeminiAIProvider extends BaseProvider {
       const text = response.text
       const cost = 0
 
-      let sources: WebSearchSource[] = []
-      let groundingSupports: GroundingSupport[] = []
-      const groundingMetadata = response.candidates?.[0]?.groundingMetadata
-      if (groundingMetadata?.groundingChunks) {
-        sources = groundingMetadata.groundingChunks
-          .filter((chunk: any) => chunk.web) // Only include web sources
-          .map((chunk: any) => ({
-            uri: chunk.web.uri,
-            title: chunk.web.title,
-            searchQuery: groundingMetadata.webSearchQueries?.[0] || undefined,
-          }))
+      const grounding = new GoogleWebGrounding()
+      grounding.append(response.candidates?.[0]?.groundingMetadata)
+      return {
+        text,
+        cost,
+        sources: grounding.sources,
+        groundingSupports: grounding.supports,
       }
-
-      // Extract grounding supports
-      if (groundingMetadata?.groundingSupports) {
-        groundingSupports = groundingMetadata.groundingSupports.map(
-          (support: any) => ({
-            segment: support.segment,
-            groundingChunkIndices: support.groundingChunkIndices || [],
-          }),
-        )
-      }
-
-      return { text, cost, sources, groundingSupports }
     } catch (error) {
       Logger.error("Converse Error:", error)
       throw new Error(`Failed to get response from GenAI: ${error}`)
@@ -329,8 +312,7 @@ export class GeminiAIProvider extends BaseProvider {
 
       let isThinkingStarted = false
       let wasThinkingInPreviousChunk = false
-      let accumulatedSources: any[] = []
-      let accumulatedGroundingSupports: GroundingSupport[] = []
+      const grounding = new GoogleWebGrounding()
 
       // Accumulate function call (best-effort)
       let pendingFn: { name: string; args: string } | null = null
@@ -338,37 +320,7 @@ export class GeminiAIProvider extends BaseProvider {
         let chunkText = ""
         // Extract sources from grounding metadata if available
         const groundingMetadata = chunk.candidates?.[0]?.groundingMetadata
-        if (groundingMetadata?.groundingChunks) {
-          const chunkSources = groundingMetadata.groundingChunks
-            .filter((chunk: any) => chunk.web) // Only include web sources
-            .map((chunk: any) => ({
-              uri: chunk.web.uri,
-              title: chunk.web.title,
-              searchQuery: groundingMetadata.webSearchQueries?.[0] || undefined,
-            }))
-
-          // Merge sources (avoid duplicates based on URI)
-          chunkSources.forEach((source) => {
-            if (
-              !accumulatedSources.some(
-                (existing) => existing.uri === source.uri,
-              )
-            ) {
-              accumulatedSources.push(source)
-            }
-          })
-        }
-
-        // Extract grounding supports
-        if (groundingMetadata?.groundingSupports) {
-          const chunkGroundingSupports =
-            groundingMetadata.groundingSupports.map((support: any) => ({
-              segment: support.segment,
-              groundingChunkIndices: support.groundingChunkIndices || [],
-            }))
-
-          accumulatedGroundingSupports.push(...chunkGroundingSupports)
-        }
+        grounding.append(groundingMetadata)
 
         // Check if this chunk contains thinking content
         const thinkingPart = chunk.candidates?.[0]?.content?.parts?.find(
@@ -423,12 +375,10 @@ export class GeminiAIProvider extends BaseProvider {
           yield {
             text: chunkText,
             cost: 0,
-            sources:
-              accumulatedSources.length > 0 ? accumulatedSources : undefined,
-            groundingSupports:
-              accumulatedGroundingSupports.length > 0
-                ? accumulatedGroundingSupports
-                : undefined,
+            sources: grounding.sources.length ? grounding.sources : undefined,
+            groundingSupports: grounding.supports.length
+              ? grounding.supports
+              : undefined,
           }
         }
       }

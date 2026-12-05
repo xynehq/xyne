@@ -7,6 +7,25 @@ import type { GoogleGenAI, GroundingSupport } from "@google/genai"
 
 const source = { title: "Budget", uri: "https://example.org/budget" }
 
+function geminiProvider(stream: () => AsyncIterable<unknown>) {
+  const chat = { sendMessageStream: stream }
+  const sdk = { chats: { create: () => chat } } as unknown as GoogleGenAI
+  return new GeminiAIProvider(sdk)
+}
+
+function vertexProvider(stream: () => AsyncIterable<unknown>) {
+  const provider = new VertexAiProvider({
+    projectId: "test-project",
+    region: "us-central1",
+    provider: VertexProvider.GOOGLE,
+  })
+  const chat = { sendMessageStream: async () => ({ stream: stream() }) }
+  provider.client = {
+    getGenerativeModel: () => ({ startChat: () => chat }),
+  } as unknown as VertexAI
+  return provider
+}
+
 function render(answer: string, segments: GroundingSupport["segment"][]) {
   const supports = segments.map((segment) => ({
     segment,
@@ -52,6 +71,46 @@ describe("Gemini web search citations", () => {
     expect(result.newCitations.map((c) => c.url)).toEqual([source.uri])
   })
 
+  test("a Gemini response retains valid sources when one referenced chunk is missing", async () => {
+    const audit = { title: "Audit", uri: "https://example.org/audit" }
+    const text = "예산.\n결산."
+    const groundingMetadata = {
+      groundingChunks: [{ web: source }, { web: source }, { web: audit }],
+      groundingSupports: [
+        {
+          segment: { endIndex: 6, text: "예산" },
+          groundingChunkIndices: [0, 1],
+        },
+        {
+          segment: { startIndex: 8, endIndex: 14, text: "결산" },
+          groundingChunkIndices: [2, 99],
+        },
+      ],
+    }
+    const chat = {
+      sendMessage: async () => ({ text, candidates: [{ groundingMetadata }] }),
+    }
+    const sdk = { chats: { create: () => chat } } as unknown as GoogleGenAI
+    const response = await new GeminiAIProvider(sdk).converse([], {
+      modelId: "gemini",
+      stream: false,
+      webSearch: true,
+    })
+    const result = processWebSearchCitations(
+      text,
+      response.sources!,
+      response.groundingSupports!,
+      [],
+      {},
+      0,
+    )!
+    expect(result.updatedAnswer).toBe("예산. [0]\n결산.")
+    expect(result.newCitations.map(({ url }) => url)).toEqual([
+      source.uri,
+      audit.uri,
+    ])
+  })
+
   test("forwards metadata after text, with part-relative segments intact", async () => {
     const supports = [
       {
@@ -77,10 +136,7 @@ describe("Gemini web search citations", () => {
         ],
       }
     }
-    const sdk = {
-      chats: { create: () => ({ sendMessageStream }) },
-    } as unknown as GoogleGenAI
-    const provider = new GeminiAIProvider(sdk)
+    const provider = geminiProvider(sendMessageStream)
     const received = []
     for await (const chunk of provider.converseStream([], {
       modelId: "gemini",
@@ -105,11 +161,6 @@ describe("Gemini web search citations", () => {
   })
 
   test("handles a Vertex grounding-only chunk with an omitted quote", async () => {
-    const provider = new VertexAiProvider({
-      projectId: "test-project",
-      region: "us-central1",
-      provider: VertexProvider.GOOGLE,
-    })
     async function* chunks() {
       yield { candidates: [{ content: { parts: [{ text: "예산." }] } }] }
       yield {
@@ -125,10 +176,7 @@ describe("Gemini web search citations", () => {
         ],
       }
     }
-    const chat = { sendMessageStream: async () => ({ stream: chunks() }) }
-    provider.client = {
-      getGenerativeModel: () => ({ startChat: () => chat }),
-    } as unknown as VertexAI
+    const provider = vertexProvider(chunks)
     const received = []
     for await (const chunk of provider.converseStream([], {
       modelId: "gemini",
@@ -149,4 +197,72 @@ describe("Gemini web search citations", () => {
     )!
     expect(result.updatedAnswer).toBe("예산. [0]")
   })
+
+  for (const [name, createProvider] of Object.entries({
+    Gemini: geminiProvider,
+    Vertex: vertexProvider,
+  })) {
+    test(`${name} keeps one inline marker for duplicate URLs across chunks`, async () => {
+      const answer = "예산.\n결산."
+      const audit = { title: "Audit", uri: "https://example.org/audit" }
+      async function* chunks() {
+        const content = { parts: [{ text: answer }] }
+        const firstChunks = [
+          { web: source },
+          { retrievedContext: { title: "Internal" } },
+        ]
+        const laterChunks = [
+          { web: { ...source, title: "Same URL" } },
+          { web: audit },
+        ]
+        const groundingSupports = [
+          {
+            segment: { endIndex: 6, text: "예산" },
+            groundingChunkIndices: [0, 2],
+          },
+          {
+            segment: { startIndex: 8, endIndex: 14, text: "결산" },
+            groundingChunkIndices: [1, 3],
+          },
+        ]
+        yield {
+          text: answer,
+          candidates: [
+            { content, groundingMetadata: { groundingChunks: firstChunks } },
+          ],
+        }
+        yield { candidates: [{ groundingMetadata: { groundingSupports } }] }
+        yield {
+          candidates: [{ groundingMetadata: { groundingChunks: laterChunks } }],
+        }
+      }
+      const provider = createProvider(chunks)
+      const received = []
+      for await (const chunk of provider.converseStream([], {
+        modelId: "gemini",
+        stream: true,
+        webSearch: true,
+      })) {
+        received.push(chunk)
+      }
+      const final = received.at(-1)!
+      expect(final.sources?.map(({ uri }) => uri)).toEqual([
+        source.uri,
+        audit.uri,
+      ])
+      const result = processWebSearchCitations(
+        received.map((chunk) => chunk.text ?? "").join(""),
+        final.sources!,
+        final.groundingSupports!,
+        [],
+        {},
+        0,
+      )!
+      expect(result.updatedAnswer).toBe("예산. [0]\n결산. [1]")
+      expect(result.newCitations.map(({ url }) => url)).toEqual([
+        source.uri,
+        audit.uri,
+      ])
+    })
+  }
 })
