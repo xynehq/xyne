@@ -225,11 +225,7 @@ export class GeminiAIProvider extends BaseProvider {
       if (groundingMetadata?.groundingSupports) {
         groundingSupports = groundingMetadata.groundingSupports.map(
           (support: any) => ({
-            segment: {
-              startIndex: support.segment.startIndex,
-              endIndex: support.segment.endIndex,
-              text: support.segment.text,
-            },
+            segment: support.segment,
             groundingChunkIndices: support.groundingChunkIndices || [],
           }),
         )
@@ -367,11 +363,7 @@ export class GeminiAIProvider extends BaseProvider {
         if (groundingMetadata?.groundingSupports) {
           const chunkGroundingSupports =
             groundingMetadata.groundingSupports.map((support: any) => ({
-              segment: {
-                startIndex: support.segment.startIndex,
-                endIndex: support.segment.endIndex,
-                text: support.segment.text,
-              },
+              segment: support.segment,
               groundingChunkIndices: support.groundingChunkIndices || [],
             }))
 
@@ -422,8 +414,12 @@ export class GeminiAIProvider extends BaseProvider {
           chunkText += chunk.text
         }
 
-        // Only yield if there's actual content
-        if (chunkText) {
+        // Grounding metadata can arrive after the final text chunk.
+        if (
+          chunkText ||
+          groundingMetadata?.groundingSupports?.length ||
+          groundingMetadata?.groundingChunks?.length
+        ) {
           yield {
             text: chunkText,
             cost: 0,

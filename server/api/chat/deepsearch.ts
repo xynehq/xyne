@@ -1,3 +1,4 @@
+import { geminiCitations } from "citation-span-check"
 import { nanoid } from "nanoid"
 import { getLogger } from "@/logger"
 import { Apps, ChatSSEvents, WebSearchEntity } from "@/shared/types"
@@ -261,12 +262,19 @@ export function processWebSearchCitations(
     let newCitationMap: Record<number, number> = {}
     let urlToIndexMap: Map<string, number> = new Map()
 
-    for (const support of finalGroundingSupports) {
-      const segment = support.segment
-      const groundingChunkIndices = support.groundingChunkIndices || []
-
+    // The chat stream exposes one assembled string. Later-part offsets cannot
+    // be applied to it safely; retain their sources even without an inline marker.
+    const spans = geminiCitations({
+      content: { parts: [{ text: answer }] },
+      groundingMetadata: {
+        groundingChunks: allSources,
+        groundingSupports: finalGroundingSupports,
+      },
+    })
+    const markers = new Map<number, string>()
+    for (const { sourceIds, range } of spans) {
       let citationText = ""
-      for (const chunkIndex of groundingChunkIndices) {
+      for (const chunkIndex of sourceIds) {
         if (allSources[chunkIndex]) {
           const source = allSources[chunkIndex]
 
@@ -295,21 +303,18 @@ export function processWebSearchCitations(
         }
       }
 
-      if (
-        citationText &&
-        segment?.endIndex !== undefined &&
-        segment.endIndex <= answerWithCitations.length
-      ) {
-        // Find optimal insertion point that respects word boundaries
-        const optimalIndex = findOptimalCitationInsertionPoint(
-          answerWithCitations,
-          segment.endIndex,
-        )
-        answerWithCitations =
-          answerWithCitations.slice(0, optimalIndex) +
-          citationText +
-          answerWithCitations.slice(optimalIndex)
+      if (citationText && range) {
+        const offset = findOptimalCitationInsertionPoint(answer, range[1])
+        markers.set(offset, (markers.get(offset) ?? "") + citationText)
       }
+    }
+
+    // Every offset addresses the original answer, before any markers were added.
+    for (const [offset, marker] of [...markers].sort(([a], [b]) => b - a)) {
+      answerWithCitations =
+        answerWithCitations.slice(0, offset) +
+        marker +
+        answerWithCitations.slice(offset)
     }
 
     return {

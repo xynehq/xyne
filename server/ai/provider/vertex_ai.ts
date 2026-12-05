@@ -645,11 +645,7 @@ export class VertexAiProvider extends BaseProvider {
           const chunkSupports = groundingMetadata.groundingSupports
             .filter((support: any) => support.segment)
             .map((support: any) => ({
-              segment: {
-                startIndex: support.segment.startIndex || 0,
-                endIndex: support.segment.endIndex || 0,
-                text: support.segment.text || "",
-              },
+              segment: support.segment,
               groundingChunkIndices: support.groundingChunkIndices || [],
             }))
 
@@ -664,13 +660,18 @@ export class VertexAiProvider extends BaseProvider {
         }
         let totalInputTokens = 0
         let totalOutputTokens = 0
-        const usageMetadata = chunk.usageMetadata
+        // A grounding-only chunk can repeat usage from the preceding text.
+        const usageMetadata = chunkText ? chunk.usageMetadata : undefined
         if (usageMetadata) {
           totalInputTokens = usageMetadata.promptTokenCount || 0
           totalOutputTokens = usageMetadata.candidatesTokenCount || 0
         }
 
-        if (chunkText) {
+        if (
+          chunkText ||
+          groundingMetadata?.groundingSupports?.length ||
+          groundingMetadata?.groundingChunks?.length
+        ) {
           const cost =
             (totalInputTokens > 0 || totalOutputTokens > 0) && modelParams.modelId
               ? calculateCost(
